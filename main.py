@@ -24,15 +24,18 @@ def _bipartite(adj, mask):
         side = 0
         while frontier:
             near = _neighbours(adj, frontier) & mask
+            # rest is exactly the unvisited vertices of mask, so the
+            # next frontier is near & rest (no need to mask out both
+            # colour classes with negated big ints each level).
             if side == 0:
                 if near & left:
                     return None
-                frontier = near & ~left & ~right
+                frontier = near & rest
                 right |= frontier
             else:
                 if near & right:
                     return None
-                frontier = near & ~left & ~right
+                frontier = near & rest
                 left |= frontier
             rest &= ~frontier
             side ^= 1
@@ -41,18 +44,21 @@ def _bipartite(adj, mask):
 
 def _matching(adj, left, right):
     """Maximum bipartite matching size (Kuhn augmenting paths, low degree first)."""
-    partner = {}
+    partner = [-1] * 40
+    rows = [0] * 40
+    seen = [0] * 40
 
-    def augment(u, seen):
-        near = adj[u] & right
+    def augment(u, token):
+        near = rows[u]
         while near:
             lsb = near & -near
             v = lsb.bit_length() - 1
             near ^= lsb
-            if v in seen:
+            if seen[v] == token:
                 continue
-            seen.add(v)
-            if v not in partner or augment(partner[v], seen):
+            seen[v] = token
+            w = partner[v]
+            if w < 0 or augment(w, token):
                 partner[v] = u
                 return True
         return False
@@ -61,12 +67,14 @@ def _matching(adj, left, right):
     x = left
     while x:
         lsb = x & -x
-        starts.append(lsb.bit_length() - 1)
+        u = lsb.bit_length() - 1
+        rows[u] = adj[u] & right
+        starts.append(u)
         x ^= lsb
-    starts.sort(key=lambda u: (adj[u] & right).bit_count())
+    starts.sort(key=lambda u: rows[u].bit_count())
     total = 0
-    for u in starts:
-        if augment(u, set()):
+    for token, u in enumerate(starts, 1):
+        if augment(u, token):
             total += 1
     return total
 
@@ -121,6 +129,31 @@ def _clique_mis(adj, mask, degs):
             comp[v] = mask ^ adj[v] ^ BIT[v]
         start = mask
     best = 0
+    if sum(degs[v] for v in verts) <= 12 * k:
+        # Seed the bound with a greedy independent set (lowest degree
+        # first): on sparse graphs it is usually at or near the optimum,
+        # so the colouring bound prunes far earlier. Dense graphs skip
+        # it; their complement search is already trivial.
+        rem = mask
+        greedy = 0
+        while rem:
+            pick = -1
+            pick_deg = 99
+            x = rem
+            while x:
+                lsb = x & -x
+                v = lsb.bit_length() - 1
+                x ^= lsb
+                d = (adj[v] & rem).bit_count()
+                if d < pick_deg:
+                    pick_deg = d
+                    pick = v
+                    if d <= 1:
+                        break
+            greedy += 1
+            rem &= ~BIT[pick]
+            rem &= ~adj[pick]
+        best = greedy
 
     def expand(depth, cand):
         nonlocal best
@@ -156,7 +189,7 @@ def _clique_mis(adj, mask, degs):
 
 def _solve_mask(adj, mask):
     """Minimum vertex cover size of the induced subgraph adj[mask]."""
-    degs = {}
+    degs = [0] * 40
     x = mask
     total_deg = 0
     min_deg = 99
@@ -218,6 +251,9 @@ def main():
     with open(os.path.join(in_dir, name), "rb") as fh:
         nums = list(map(int, fh.read().split()))
     answers = []
+    append = answers.append
+    solve = _solve_mask
+    bit = BIT
     i = 1
     for _ in range(nums[0]):
         n, m = nums[i], nums[i + 1]
@@ -226,9 +262,9 @@ def main():
         for _ in range(m):
             u, v = nums[i], nums[i + 1]
             i += 2
-            adj[u] |= BIT[v]
-            adj[v] |= BIT[u]
-        answers.append(str(_solve_mask(adj, (1 << n) - 1)))
+            adj[u] |= bit[v]
+            adj[v] |= bit[u]
+        append(str(solve(adj, (1 << n) - 1)))
     out_name = name[:-3] + ".out"
     with open(os.path.join(out_dir, out_name), "w") as fh:
         fh.write("\n".join(answers) + "\n")
